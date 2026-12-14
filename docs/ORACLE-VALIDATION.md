@@ -154,7 +154,7 @@ docker logs db-mcp-oracle-test
 ### Issue: Tools not showing in OpenCode
 **Solution:** 
 1. Restart OpenCode
-2. Check MCP server logs: `logs/mcp-logger-*.log`
+2. Check the stdio logs in `~/.db-mcp-server/logs/<project>-<hash>/` or the directory set by `-log-dir`.
 3. Verify config: `cat ~/.config/opencode/opencode.json | grep -A 10 mcp`
 
 ## Available Oracle Tools

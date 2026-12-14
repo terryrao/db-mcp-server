@@ -37,7 +37,7 @@ type DatabaseConfig struct {
 
 // LoadConfig loads the configuration from environment variables and optional JSON config
 func LoadConfig(logDir string) (*Config, error) {
-	// Check for verbose flag - logging enabled only when explicitly requested
+	envErr := godotenv.Load()
 	// Default to error level (silent), debug when VERBOSE=true
 	logLevel := "error"
 	if os.Getenv("VERBOSE") == "true" || os.Getenv("VERBOSE") == "1" {
@@ -47,9 +47,7 @@ func LoadConfig(logDir string) (*Config, error) {
 	// Initialize logger with appropriate level
 	logger.Initialize(logger.Config{Level: logLevel, LogDir: logDir})
 
-	// Load .env file if it exists
-	err := godotenv.Load()
-	if err != nil {
+	if envErr != nil {
 		logger.Info("Warning: .env file not found, using environment variables only")
 	} else {
 		logger.Info("Loaded configuration from .env file")

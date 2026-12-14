@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -33,114 +31,30 @@ var (
 	// Default logger
 	zapLogger *zap.Logger
 	logLevel  Level
-	// Flag to indicate if we're in stdio mode
-	isStdioMode bool
-	// Log file for stdio mode
-	stdioLogFile *os.File
-	// Mutex to protect log file access
-	logMutex sync.Mutex
 )
 
 // Config represents logger configuration
 type Config struct {
 	Level  string // Log level (debug, info, warn, error)
-	LogDir string // Directory for log files (optional, defaults to ./logs)
-}
-
-// safeStdioWriter is a writer that ensures no output goes to stdout in stdio mode
-type safeStdioWriter struct {
-	file *os.File
-}
-
-// Write implements io.Writer and filters all output in stdio mode
-func (w *safeStdioWriter) Write(p []byte) (n int, err error) {
-	// In stdio mode, write to the log file instead of stdout
-	logMutex.Lock()
-	defer logMutex.Unlock()
-
-	if stdioLogFile != nil {
-		return stdioLogFile.Write(p)
-	}
-
-	// Last resort: write to stderr, never stdout
-	return os.Stderr.Write(p)
-}
-
-// Sync implements zapcore.WriteSyncer
-func (w *safeStdioWriter) Sync() error {
-	logMutex.Lock()
-	defer logMutex.Unlock()
-
-	if stdioLogFile != nil {
-		return stdioLogFile.Sync()
-	}
-	return nil
+	LogDir string
 }
 
 // Initialize sets up the logger with the specified configuration
 func Initialize(cfg Config) {
 	setLogLevel(cfg.Level)
 
-	// Check if we're in stdio mode
-	transportMode := os.Getenv("TRANSPORT_MODE")
-	isStdioMode = transportMode == "stdio"
-
-	if isStdioMode {
-		// In stdio mode, we need to avoid ANY JSON output to stdout
-
-		// Use provided log directory or default to "logs" in current directory
-		logsDir := cfg.LogDir
-		if logsDir == "" {
-			logsDir = "logs"
-		}
-
-		// Create log directory if it doesn't exist
-		if _, err := os.Stat(logsDir); os.IsNotExist(err) {
-			if err := os.MkdirAll(logsDir, 0755); err != nil {
-				fmt.Fprintf(os.Stderr, "Failed to create logs directory: %v\n", err)
-			}
-		}
-
-		timestamp := time.Now().Format("20060102-150405")
-		logFileName := filepath.Join(logsDir, fmt.Sprintf("mcp-logger-%s.log", timestamp))
-
-		// Try to create the log file
-		var err error
-		stdioLogFile, err = os.OpenFile(logFileName, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			// If we can't create a log file, we'll use a null logger
-			fmt.Fprintf(os.Stderr, "Failed to create log file: %v - all logs will be suppressed\n", err)
-		} else {
-			// Write initial log message to stderr only (as a last message before full redirection)
-			fmt.Fprintf(os.Stderr, "Stdio mode detected - all logs redirected to: %s\n", logFileName)
-
-			// Create a custom writer that never writes to stdout
-			safeWriter := &safeStdioWriter{file: stdioLogFile}
-
-			// Create a development encoder for more readable logs
-			encoderConfig := zap.NewDevelopmentEncoderConfig()
-			encoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
-			encoder := zapcore.NewConsoleEncoder(encoderConfig)
-
-			// Create core that writes to our safe writer
-			core := zapcore.NewCore(encoder, zapcore.AddSync(safeWriter), getZapLevel(logLevel))
-
-			// Create the logger with the core
-			zapLogger = zap.New(core)
-			return
-		}
+	if os.Getenv("TRANSPORT_MODE") == "stdio" {
+		writer := NewFileWriter(cfg.LogDir, time.Now().Format("mcp-logger-20060102-150405.log"))
+		encoderConfig := zap.NewDevelopmentEncoderConfig()
+		encoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
+		encoder := zapcore.NewConsoleEncoder(encoderConfig)
+		zapLogger = zap.New(zapcore.NewCore(encoder, writer, getZapLevel(logLevel)))
+		return
 	}
 
-	// Standard logger initialization for non-stdio mode or fallback
 	config := zap.NewProductionConfig()
 	config.EncoderConfig.TimeKey = "time"
 	config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-
-	// In stdio mode with no log file, use a no-op logger to avoid any stdout output
-	if isStdioMode {
-		zapLogger = zap.NewNop()
-		return
-	}
 
 	config.OutputPaths = []string{"stdout"}
 
