@@ -21,6 +21,7 @@ import (
 
 	"github.com/FreePeak/cortex/pkg/server"
 
+	_ "github.com/FreePeak/db-mcp-server/cmd/server/internal/stdioenv"
 	"github.com/FreePeak/db-mcp-server/internal/config"
 	"github.com/FreePeak/db-mcp-server/internal/delivery/mcp"
 	"github.com/FreePeak/db-mcp-server/internal/logger"
@@ -43,7 +44,7 @@ func findConfigFile() string {
 	// Get current working directory
 	cwd, err := os.Getwd()
 	if err != nil {
-		logger.Error("Error getting current directory: %v", err)
+		fmt.Fprintf(os.Stderr, "Error getting current directory: %v\n", err)
 		return defaultConfigFile
 	}
 
@@ -70,13 +71,9 @@ func main() {
 	dbConfigJSON := flag.String("db-config", "", "JSON string with database configuration")
 	logLevel := flag.String("log-level", "info", "Log level (debug, info, warn, error)")
 	lazyLoading := flag.Bool("lazy-loading", false, "Enable lazy loading: connections established on first use (recommended for 10+ databases)")
-	logDir := flag.String("log-dir", "", "Directory for log files (default: ./logs in current directory)")
+	logDir := flag.String("log-dir", "", "Stdio log directory (default: ~/.db-mcp-server/logs/<project>-<path-hash>)")
 	unifiedTools := flag.Bool("unified-tools", false, "Register unified tools with database parameter instead of per-database tools")
 	flag.Parse()
-
-	// Initialize logger with custom log directory
-	logger.Initialize(logger.Config{Level: *logLevel, LogDir: *logDir})
-	pkgLogger.Initialize(*logLevel)
 
 	// Prioritize flags with actual values
 	finalConfigPath := *configFile
@@ -88,7 +85,6 @@ func main() {
 	if finalConfigPath == "config.json" {
 		possibleConfigPath := findConfigFile()
 		if possibleConfigPath != "config.json" {
-			logger.Info("Found config file at: %s", possibleConfigPath)
 			finalConfigPath = possibleConfigPath
 		}
 	}
@@ -97,28 +93,29 @@ func main() {
 	// Set environment variables from command line arguments if provided
 	if finalConfigPath != "config.json" {
 		if err := os.Setenv("CONFIG_PATH", finalConfigPath); err != nil {
-			logger.Warn("Warning: failed to set CONFIG_PATH env: %v", err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to set CONFIG_PATH env: %v\n", err)
 		}
 	}
 	if *transportMode != "sse" {
 		if err := os.Setenv("TRANSPORT_MODE", *transportMode); err != nil {
-			logger.Warn("Warning: failed to set TRANSPORT_MODE env: %v", err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to set TRANSPORT_MODE env: %v\n", err)
 		}
 	}
 	if finalServerPort != 9092 {
 		if err := os.Setenv("SERVER_PORT", fmt.Sprintf("%d", finalServerPort)); err != nil {
-			logger.Warn("Warning: failed to set SERVER_PORT env: %v", err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to set SERVER_PORT env: %v\n", err)
 		}
 	}
 	// Set DB_CONFIG environment variable if provided via flag
 	if *dbConfigJSON != "" {
 		if err := os.Setenv("DB_CONFIG", *dbConfigJSON); err != nil {
-			logger.Warn("Warning: failed to set DB_CONFIG env: %v", err)
+			fmt.Fprintf(os.Stderr, "Warning: failed to set DB_CONFIG env: %v\n", err)
 		}
 	}
 
 	// Load configuration after environment variables are set
 	cfg, err := config.LoadConfig(*logDir)
+	pkgLogger.InitializeWithLogDir(*logLevel, *logDir)
 	if err != nil {
 		logger.Warn("Warning: Failed to load configuration: %v", err)
 		// Create a default config if loading fails
@@ -282,34 +279,17 @@ func main() {
 		// We can only log to stderr in stdio mode - NEVER stdout
 		fmt.Fprintln(os.Stderr, "Starting STDIO server - all logging redirected to log files")
 
-		// Use custom log directory if provided, otherwise default to "logs"
-		logsDir := *logDir
-		if logsDir == "" {
-			logsDir = "logs"
-		}
-		if err := os.MkdirAll(logsDir, 0755); err != nil {
-			// Can't use logger.Warn as it might go to stdout
-			fmt.Fprintf(os.Stderr, "Failed to create logs directory: %v\n", err)
-		}
-
 		// Export environment variables for the stdio server
 		_ = os.Setenv("MCP_DISABLE_LOGGING", "true")
 		_ = os.Setenv("DISABLE_LOGGING", "true")
 
-		// Ensure standard logger doesn't output to stdout for any imported libraries
-		// that use the standard log package
-		logFile, err := os.OpenFile(filepath.Join(logsDir, "stdio-server.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to create stdio server log file: %v\n", err)
-		} else {
-			// Redirect all standard logging to the file
-			log.SetOutput(logFile)
-			defer func() {
-				if closeErr := logFile.Close(); closeErr != nil {
-					fmt.Fprintf(os.Stderr, "Failed to close log file: %v\n", closeErr)
-				}
-			}()
-		}
+		logFile := logger.NewFileWriter(*logDir, "stdio-server.log")
+		log.SetOutput(logFile)
+		defer func() {
+			if err := logFile.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to close log file: %v\n", err)
+			}
+		}()
 
 		// Critical: Use ServeStdio WITHOUT any console output to stdout
 		if err := mcpServer.ServeStdio(); err != nil {

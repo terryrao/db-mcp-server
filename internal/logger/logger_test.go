@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
@@ -193,58 +195,70 @@ func TestRequestResponseLog(t *testing.T) {
 }
 
 func TestInitializeWithCustomLogDir(t *testing.T) {
-	// Save original TRANSPORT_MODE
-	originalMode := os.Getenv("TRANSPORT_MODE")
-	defer func() { _ = os.Setenv("TRANSPORT_MODE", originalMode) }()
+	t.Setenv("TRANSPORT_MODE", "stdio")
+	dir := filepath.Join(t.TempDir(), "custom-logs")
+	Initialize(Config{Level: "info", LogDir: dir})
+	Debug("filtered")
+	require.NoDirExists(t, dir)
 
-	// Create temp directory for testing
-	tmpDir := t.TempDir()
-	customLogDir := tmpDir + "/custom-logs"
+	Info("first log")
+	matches, err := filepath.Glob(filepath.Join(dir, "mcp-logger-*.log"))
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+	content, err := os.ReadFile(matches[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "first log")
+	assert.NotContains(t, string(content), "filtered")
+}
 
-	// Set stdio mode to trigger file logging
-	_ = os.Setenv("TRANSPORT_MODE", "stdio")
+func TestDefaultLogDirUsesStartupDirectory(t *testing.T) {
+	t.Setenv("TRANSPORT_MODE", "stdio")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	orig, err := os.Getwd()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, os.Chdir(orig)) })
 
-	// Initialize with custom log directory
-	Initialize(Config{Level: "info", LogDir: customLogDir})
-
-	// Verify directory was created
-	if _, err := os.Stat(customLogDir); os.IsNotExist(err) {
-		t.Errorf("custom log directory was not created: %s", customLogDir)
+	logs := filepath.Join(home, ".db-mcp-server", "logs")
+	for _, parent := range []string{"one", "two"} {
+		cwd := filepath.Join(home, parent, "app")
+		require.NoError(t, os.MkdirAll(cwd, 0700))
+		require.NoError(t, os.Chdir(cwd))
+		Initialize(Config{Level: "error"})
+		Info("filtered")
+		if parent == "one" {
+			require.NoDirExists(t, logs)
+		}
+		require.NoError(t, os.Chdir(home))
+		Error("logged from %s", parent)
+		assert.NoDirExists(t, filepath.Join(cwd, "logs"))
 	}
-
-	// Clean up
-	if stdioLogFile != nil {
-		_ = stdioLogFile.Close()
-		stdioLogFile = nil
+	files, err := filepath.Glob(filepath.Join(logs, "app-*", "mcp-logger-*.log"))
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+	require.NotEqual(t, filepath.Dir(files[0]), filepath.Dir(files[1]))
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Contains(t, string(content), "logged from")
+		assert.NotContains(t, string(content), "filtered")
 	}
 }
 
-func TestInitializeWithDefaultLogDir(t *testing.T) {
-	// Save original TRANSPORT_MODE
-	originalMode := os.Getenv("TRANSPORT_MODE")
-	defer func() { _ = os.Setenv("TRANSPORT_MODE", originalMode) }()
+func TestEmptyWritesCreateNoFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	writer := NewFileWriter(dir, "stdio-server.log")
+	n, err := writer.Write(nil)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.NoError(t, writer.Sync())
+	require.NoDirExists(t, dir)
 
-	// Create temp working directory
-	tmpDir := t.TempDir()
-	originalWd, _ := os.Getwd()
-	_ = os.Chdir(tmpDir)
-	defer func() { _ = os.Chdir(originalWd) }()
-
-	// Set stdio mode to trigger file logging
-	_ = os.Setenv("TRANSPORT_MODE", "stdio")
-
-	// Initialize with empty log directory (should use default "logs")
-	Initialize(Config{Level: "info"})
-
-	// Verify default "logs" directory was created
-	logsDir := tmpDir + "/logs"
-	if _, err := os.Stat(logsDir); os.IsNotExist(err) {
-		t.Errorf("default logs directory was not created: %s", logsDir)
-	}
-
-	// Clean up
-	if stdioLogFile != nil {
-		_ = stdioLogFile.Close()
-		stdioLogFile = nil
-	}
+	_, err = writer.Write([]byte("hello"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	content, err := os.ReadFile(filepath.Join(dir, "stdio-server.log"))
+	require.NoError(t, err)
+	require.Equal(t, "hello", string(content))
 }

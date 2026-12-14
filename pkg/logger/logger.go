@@ -4,7 +4,6 @@ package logger
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,36 +13,24 @@ import (
 var (
 	initialized bool
 	level       string
-	logFile     *os.File
+	logFile     *intLogger.FileWriter
 )
 
-// Initialize sets up the logger with the specified level
+// Initialize sets the minimum log level and uses the default stdio log directory.
 func Initialize(logLevel string) {
+	InitializeWithLogDir(logLevel, "")
+}
+
+// InitializeWithLogDir overrides the stdio log directory when dir is nonempty.
+func InitializeWithLogDir(logLevel, dir string) {
 	level = logLevel
-
-	// If in stdio mode, redirect logs to a file
-	if os.Getenv("TRANSPORT_MODE") == "stdio" {
-		// Create logs directory if it doesn't exist
-		logsDir := "logs"
-		if _, err := os.Stat(logsDir); os.IsNotExist(err) {
-			if err := os.Mkdir(logsDir, 0755); err != nil {
-				fmt.Fprintf(os.Stderr, "Failed to create logs directory: %v\n", err)
-			}
-		}
-
-		// Create log file with timestamp
-		timestamp := time.Now().Format("20060102-150405")
-		logFilePath := filepath.Join(logsDir, fmt.Sprintf("pkg-logger-%s.log", timestamp))
-
-		// Try to open the log file
-		var err error
-		logFile, err = os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			// Last message to stderr before giving up
-			fmt.Fprintf(os.Stderr, "Failed to create pkg logger file: %v\n", err)
-		}
+	if logFile != nil {
+		_ = logFile.Close()
+		logFile = nil
 	}
-
+	if os.Getenv("TRANSPORT_MODE") == "stdio" {
+		logFile = intLogger.NewFileWriter(dir, time.Now().Format("pkg-logger-20060102-150405.log"))
+	}
 	initialized = true
 }
 
@@ -93,8 +80,6 @@ func Error(format string, v ...interface{}) {
 
 // shouldLog determines if we should log a message based on the level
 func shouldLog(msgLevel string) bool {
-	// Always try to use the internal logger first as it's more sophisticated
-	// and handles stdio mode properly
 	levels := map[string]int{
 		"debug": 0,
 		"info":  1,
@@ -110,35 +95,22 @@ func shouldLog(msgLevel string) bool {
 
 // logMessage sends a log message to the appropriate destination
 func logMessage(level string, format string, v ...interface{}) {
-	// Forward to the internal logger if possible
-	message := fmt.Sprintf(format, v...)
-
-	// If we're in stdio mode, avoid stdout completely
-	if os.Getenv("TRANSPORT_MODE") == "stdio" {
-		if logFile != nil {
-			// Format the message with timestamp
-			timestamp := time.Now().Format("2006-01-02 15:04:05")
-			formattedMsg := fmt.Sprintf("[%s] %s: %s\n", timestamp, level, message)
-
-			// Write to log file directly
-			if _, err := logFile.WriteString(formattedMsg); err != nil {
-				// We can't use stdout since we're in stdio mode, so we have to suppress this error
-				// or write to stderr as a last resort
-				fmt.Fprintf(os.Stderr, "Failed to write to log file: %v\n", err)
-			}
+	if logFile != nil {
+		timestamp := time.Now().Format("2006-01-02 15:04:05")
+		if _, err := fmt.Fprintf(logFile, "[%s] %s: %s\n", timestamp, level, fmt.Sprintf(format, v...)); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to write to log file: %v\n", err)
 		}
 		return
 	}
 
-	// For non-stdio mode or if file writing failed
 	switch strings.ToUpper(level) {
 	case "DEBUG":
-		intLogger.Debug(message)
+		intLogger.Debug(format, v...)
 	case "INFO":
-		intLogger.Info(message)
+		intLogger.Info(format, v...)
 	case "WARN":
-		intLogger.Warn(message)
+		intLogger.Warn(format, v...)
 	case "ERROR":
-		intLogger.Error(message)
+		intLogger.Error(format, v...)
 	}
 }

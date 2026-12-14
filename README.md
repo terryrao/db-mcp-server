@@ -272,7 +272,7 @@ export DB_CONFIG='{"connections":[...]}'
 - `-p, -port`: Server port for SSE mode (default: 9092)
 - `-h, -host`: Server host for SSE mode (default: localhost)
 - `-log-level`: Log level (`debug`, `info`, `warn`, `error`)
-- `-log-dir`: Directory for log files (default: `./logs` in current directory)
+- `-log-dir`: Override the default stdio log directory. The server writes directly to the specified directory.
 - `-db-config`: Inline JSON database configuration
 
 ## SQLite Configuration Options
@@ -587,10 +587,15 @@ query_oracle_dev("SELECT employee_id, salary, RANK() OVER (ORDER BY salary DESC)
 
 ### Logs
 
-Enable verbose logging for troubleshooting:
+In stdio mode, the server creates a log file and its directory only when it has a message to write.
+The default directory is `~/.db-mcp-server/logs/<project>-<hash>/`.
+The project name comes from the working directory where you start the server.
+The hash of its absolute path keeps projects with the same name separate.
+
+To enable verbose logging, run the server with `VERBOSE=true`.
 
 ```bash
-./bin/server -t sse -c config.json -v
+VERBOSE=true ./bin/server -t stdio -c config.json
 ```
 
 ## Testing
